@@ -4,6 +4,7 @@ import { AdminPageHeader } from "@/components/admin/admin-page-header";
 import { FormSection } from "@/components/admin/form-section";
 import { SubmitButton } from "@/components/admin/submit-button";
 import { LocalTime } from "@/components/local-time";
+import { getManagedSeason } from "@/lib/admin/managed-season";
 import type { OperationKind, OperationRunRow } from "@/lib/db";
 import { DEFAULT_LOCALE, isLocale, type Locale } from "@/lib/i18n";
 import { listRecentRuns } from "@/lib/operations/queries";
@@ -28,6 +29,8 @@ export default async function AdminOperationsPage({
   const t = await getTranslations("admin");
 
   const settings = await getOperationSettings();
+  // "Run now" on the calendar imports into this season (see actions.ts).
+  const managed = await getManagedSeason();
   const runsByKind = new Map<OperationKind, OperationRunRow[]>();
   for (const kind of OPERATION_KINDS) {
     runsByKind.set(kind, await listRecentRuns(kind, RUN_LIMIT));
@@ -83,6 +86,22 @@ export default async function AdminOperationsPage({
                 </div>
               }
             >
+              {kind === "sync_calendar" && managed ? (
+                <p
+                  className={
+                    managed.isActive
+                      ? "mb-3 text-sm text-muted-foreground"
+                      : "mb-3 rounded-lg border border-signal/40 bg-signal/10 px-3 py-2 text-sm"
+                  }
+                >
+                  {t(
+                    managed.isActive
+                      ? "operations.calendarTarget"
+                      : "operations.calendarTargetNotActive",
+                    { season: managed.season.name },
+                  )}
+                </p>
+              ) : null}
               <div className="rounded-xl border border-border bg-card">
                 <p className="border-b border-border px-4 py-2.5 font-mono text-[11px] uppercase tracking-[0.16em] text-muted-foreground">
                   {enabled ? (

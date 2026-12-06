@@ -290,9 +290,26 @@ schedule stops retrying, enter results by hand, and resume when it recovers.
 
 ## 7. Off-season
 
-- Seed the next season with its own `seasons` row and scoring rules.
-- Set the old season to `finished` and the new one to `active`. Everything
-  season-scoped follows `active_season_id()`.
-- To prepare a season before making it active, use the season switcher on
-  Admin → Grands Prix. It points the whole panel at another season through a
-  cookie, without changing what visitors see.
+Roll over one season to the next without an empty calendar in between. The
+example uses 2026 → 2027.
+
+1. **Seed the next season.** Run `supabase/seed/season-2027.sql` in the SQL
+   editor. It creates 2027 as `upcoming` with the default scoring rules and
+   never overwrites an existing row, so it is safe to re-run.
+2. **Point the panel at it.** Use the season switcher on Admin → Grands Prix.
+   It points the whole panel at another season through a cookie, without
+   changing what visitors see.
+3. **Import its calendar.** Admin → Operations → Calendar sync → **Run now**.
+   The section names the season it will import into and flags one that is not
+   active. Only this manual run follows the switcher: the scheduled calendar
+   sync and both results syncs always use the active season. If the provider
+   has not published the calendar yet, the run records zero Grands Prix and
+   changes nothing; run it again later.
+4. **Flip the statuses** once the old season's finale is scored. Everything
+   season-scoped follows `active_season_id()`, so this is the moment visitors
+   move to the new season:
+   ```sql
+   update public.seasons set status = 'finished' where year = 2026;
+   update public.seasons set status = 'active' where year = 2027;
+   ```
+   From then on the daily calendar sync keeps 2027 up to date.

@@ -1,5 +1,6 @@
 "use server";
 
+import { getManagedSeason } from "@/lib/admin/managed-season";
 import { field, localeFromForm, trimmed } from "@/lib/admin/parse";
 import { runAdminAction } from "@/lib/admin/run-action";
 import type { OperationKind } from "@/lib/db";
@@ -54,8 +55,14 @@ export async function runNow(form: FormData): Promise<never> {
       return "ranNow";
     }
 
-    const season = await getActiveSeason(admin);
-    if (!season) throw new Error("no active season");
+    // The calendar imports into whichever season the panel is pointed at, so
+    // next year's races can load while this year stays active. Results score
+    // picks and move the leaderboard: they only ever follow the active season.
+    const season =
+      kind === "sync_calendar" ? (await getManagedSeason())?.season : await getActiveSeason(admin);
+    if (!season) {
+      throw new Error(kind === "sync_calendar" ? "no season" : "no active season");
+    }
 
     const provider = defaultProvider();
     if (!provider.available()) throw new Error("race data provider is not configured");

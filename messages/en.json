@@ -324,6 +324,8 @@
         "send_reminders": "Lock reminders"
       },
       "cadence": "Schedule: {cron} (UTC).",
+      "calendarTarget": "Run now imports into {season}.",
+      "calendarTargetNotActive": "Run now imports into {season}, which is not the active season. The scheduled run still imports the active one.",
       "runNow": "Run now",
       "running": "Running…",
       "pause": "Pause",

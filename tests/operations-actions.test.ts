@@ -4,6 +4,10 @@ import { nextScheduledRun, OPERATION_SCHEDULES } from "@/lib/operations/schedule
 const state = vi.hoisted(() => ({
   isAdmin: true,
   season: { id: "s1", year: 2026, slug: "2026" } as { id: string; year: number } | null,
+  // Season the admin panel is pointed at; null means the database has none.
+  managed: { id: "s1", year: 2026 } as { id: string; year: number } | null,
+  calendarYears: [] as number[],
+  resultYears: [] as number[],
   providerAvailable: true,
   calendarRuns: 0,
   resultRuns: 0,
@@ -34,6 +38,16 @@ vi.mock("@/lib/admin/current-user", () => ({
 vi.mock("@/lib/supabase/server", () => ({ createServerSupabaseClient: async () => ({}) }));
 vi.mock("@/lib/supabase/admin", () => ({ createAdminSupabaseClient: () => ({}) }));
 vi.mock("@/lib/seasons", () => ({ getActiveSeason: async () => state.season }));
+vi.mock("@/lib/admin/managed-season", () => ({
+  getManagedSeason: async () =>
+    state.managed
+      ? {
+          season: state.managed,
+          seasons: [state.managed],
+          isActive: state.managed.id === state.season?.id,
+        }
+      : null,
+}));
 vi.mock("@/lib/race-sync/providers", () => ({
   defaultProvider: () => ({ name: "fake", available: () => state.providerAvailable }),
 }));
@@ -42,14 +56,16 @@ vi.mock("@/lib/race-sync/store", () => ({
   createSupabaseResultsStore: () => ({}),
 }));
 vi.mock("@/lib/race-sync/calendar", () => ({
-  runCalendarSync: async () => {
+  runCalendarSync: async (opts: { seasonYear: number }) => {
     state.calendarRuns += 1;
+    state.calendarYears.push(opts.seasonYear);
     return { grandsPrix: 24, errors: 0 };
   },
 }));
 vi.mock("@/lib/race-sync/results", () => ({
-  runResultsSync: async () => {
+  runResultsSync: async (opts: { seasonYear: number }) => {
     state.resultRuns += 1;
+    state.resultYears.push(opts.seasonYear);
     return { resolved: 2, errors: 0 };
   },
 }));
@@ -88,6 +104,9 @@ function form(entries: Record<string, string>): FormData {
 beforeEach(() => {
   state.isAdmin = true;
   state.season = { id: "s1", year: 2026 };
+  state.managed = { id: "s1", year: 2026 };
+  state.calendarYears = [];
+  state.resultYears = [];
   state.providerAvailable = true;
   state.calendarRuns = 0;
   state.resultRuns = 0;
@@ -121,12 +140,52 @@ describe("runNow", () => {
     expect(state.recorded).toHaveLength(0);
   });
 
-  it("reports a missing season instead of calling the provider", async () => {
+  it("imports the calendar into the active season when the panel is on it", async () => {
+    const { runNow } = await import("@/app/[locale]/(admin)/admin/operations/actions");
+    await capture(() => runNow(form({ locale: "en", kind: "sync_calendar" })));
+    expect(state.calendarYears).toEqual([2026]);
+  });
+
+  it("imports the calendar into an upcoming season the panel is pointed at", async () => {
+    state.managed = { id: "s2", year: 2027 };
+    const { runNow } = await import("@/app/[locale]/(admin)/admin/operations/actions");
+    const params = await capture(() => runNow(form({ locale: "en", kind: "sync_calendar" })));
+    expect(params.get("ok")).toBe("ranNow");
+    expect(state.calendarYears).toEqual([2027]);
+  });
+
+  it("imports an upcoming season's calendar even with no active season", async () => {
     state.season = null;
+    state.managed = { id: "s2", year: 2027 };
+    const { runNow } = await import("@/app/[locale]/(admin)/admin/operations/actions");
+    await capture(() => runNow(form({ locale: "en", kind: "sync_calendar" })));
+    expect(state.calendarYears).toEqual([2027]);
+  });
+
+  it("keeps the results sync on the active season whatever the panel shows", async () => {
+    state.managed = { id: "s2", year: 2027 };
+    const { runNow } = await import("@/app/[locale]/(admin)/admin/operations/actions");
+    await capture(() => runNow(form({ locale: "en", kind: "sync_results" })));
+    expect(state.resultYears).toEqual([2026]);
+    expect(state.calendarRuns).toBe(0);
+  });
+
+  it("reports a missing active season instead of syncing results", async () => {
+    state.season = null;
+    const { runNow } = await import("@/app/[locale]/(admin)/admin/operations/actions");
+    const params = await capture(() => runNow(form({ locale: "en", kind: "sync_results" })));
+    expect(params.get("error")).toBe("failed");
+    expect(params.get("detail")).toContain("no active season");
+    expect(state.resultRuns).toBe(0);
+  });
+
+  it("reports an empty database instead of importing a calendar", async () => {
+    state.season = null;
+    state.managed = null;
     const { runNow } = await import("@/app/[locale]/(admin)/admin/operations/actions");
     const params = await capture(() => runNow(form({ locale: "en", kind: "sync_calendar" })));
     expect(params.get("error")).toBe("failed");
-    expect(params.get("detail")).toContain("no active season");
+    expect(params.get("detail")).toContain("no season");
     expect(state.calendarRuns).toBe(0);
   });
 
