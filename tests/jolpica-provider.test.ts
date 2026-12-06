@@ -6,6 +6,7 @@ import {
   sessionInstant,
   teamMapFromStandings,
 } from "@/lib/race-sync/providers/jolpica";
+import { ProviderRefusedError } from "@/lib/race-sync/types";
 import { fixtureFetch, jolpicaFixture } from "./helpers/fixtures";
 
 const BASE = "https://jolpica.test/ergast/f1";
@@ -149,6 +150,56 @@ describe("createJolpicaProvider", () => {
     expect(teams).toHaveLength(10);
     expect(attempts).toBe(2);
     expect(slept).toContain(2000);
+  });
+
+  it("throws ProviderRefusedError on a 403 without retrying", async () => {
+    let attempts = 0;
+    const p = createJolpicaProvider({
+      baseUrl: BASE,
+      minIntervalMs: 0,
+      sleep: async () => {},
+      fetch: async () => {
+        attempts++;
+        return new Response("no", { status: 403, statusText: "Forbidden" });
+      },
+    });
+    await expect(p.fetchTeams(2025)).rejects.toBeInstanceOf(ProviderRefusedError);
+    expect(attempts).toBe(1);
+  });
+
+  it("identifies itself with a User-Agent on every request", async () => {
+    const agents: (string | null)[] = [];
+    const p = createJolpicaProvider({
+      baseUrl: BASE,
+      minIntervalMs: 0,
+      sleep: async () => {},
+      userAgent: "race-sync (+https://example.test)",
+      fetch: async (_url, init) => {
+        agents.push(new Headers(init?.headers).get("user-agent"));
+        return new Response(JSON.stringify(jolpicaFixture("constructors-2025.json")), {
+          status: 200,
+        });
+      },
+    });
+    await p.fetchTeams(2025);
+    expect(agents).toEqual(["race-sync (+https://example.test)"]);
+  });
+
+  it("defaults the User-Agent to the site URL", async () => {
+    let agent: string | null = null;
+    const p = createJolpicaProvider({
+      baseUrl: BASE,
+      minIntervalMs: 0,
+      sleep: async () => {},
+      fetch: async (_url, init) => {
+        agent = new Headers(init?.headers).get("user-agent");
+        return new Response(JSON.stringify(jolpicaFixture("constructors-2025.json")), {
+          status: 200,
+        });
+      },
+    });
+    await p.fetchTeams(2025);
+    expect(agent).toMatch(/^race-sync \(\+https?:\/\/.+\)$/);
   });
 
   it("throws on a non-OK response", async () => {

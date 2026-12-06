@@ -91,4 +91,18 @@ export type ResultsSyncSummary = {
   suggested: number;
   pending: number;
   errors: number;
+  // The provider refused a request (403); no further requests were made.
+  providerRefused?: boolean;
 };
+
+// The provider refused the request outright (403). Unlike a 429 this does not
+// clear after a short wait, so callers stop asking for the rest of the run.
+export class ProviderRefusedError extends Error {
+  constructor(
+    message: string,
+    public readonly status: number,
+  ) {
+    super(message);
+    this.name = "ProviderRefusedError";
+  }
+}

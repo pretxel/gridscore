@@ -8,7 +8,7 @@ import {
   runResultsSync,
 } from "@/lib/race-sync/results";
 import type { LockedMarket, ResultsStore } from "@/lib/race-sync/store";
-import type { RemoteClassification } from "@/lib/race-sync/types";
+import type { RaceDataProvider, RemoteClassification } from "@/lib/race-sync/types";
 import { fixtureFetch, jolpicaFixture } from "./helpers/fixtures";
 
 const SEASON = { id: "season-2025", year: 2025, slug: "2025" };
@@ -154,8 +154,44 @@ function market(id: string, type: LockedMarket["type"], gp = "gp-1", round = 1):
     round,
     gp_status: "scheduled",
     has_sprint: round === 2,
+    suggested_result: null,
   };
 }
+
+// Provider whose race fetch is scripted per round; records request order.
+function scriptedProvider(
+  byRound: (round: number) => Response | RemoteClassification[] | null,
+  calls: number[],
+): RaceDataProvider {
+  const jolpica = createJolpicaProvider({
+    baseUrl: "https://jolpica.test/ergast/f1",
+    minIntervalMs: 0,
+    sleep: async () => {},
+    fetch: async (url) => {
+      const round = Number(url.split("/").at(-2));
+      calls.push(round);
+      const out = byRound(round);
+      if (out instanceof Response) return out;
+      const Results = (out ?? []).map((r) => ({
+        position: String(r.position ?? 0),
+        positionText: r.positionText,
+        laps: String(r.laps),
+        status: r.status,
+        Driver: { driverId: r.driverKey },
+        Constructor: { constructorId: r.teamKey },
+      }));
+      const Races = out ? [{ round: String(round), Results }] : [];
+      return new Response(JSON.stringify({ MRData: { RaceTable: { Races } } }), { status: 200 });
+    },
+  });
+  return jolpica;
+}
+
+const CLASSIFIED: RemoteClassification[] = [
+  row({ driverKey: "a", positionText: "1", position: 1, laps: 50, status: "Finished" }),
+  row({ driverKey: "b", positionText: "2", position: 2, laps: 50, status: "Finished" }),
+  row({ driverKey: "c", positionText: "3", position: 3, laps: 50, status: "Finished" }),
+];
 
 const ALL_DRIVERS = [
   "norris",
@@ -309,5 +345,102 @@ describe("runResultsSync", () => {
     const summary = await runResultsSync({ seasonYear: 2025, provider: broken, store: fake.store });
     expect(summary.errors).toBe(1);
     expect(summary.pending).toBe(2);
+  });
+
+  it("does not refetch race results for first retirements that already have a suggestion", async () => {
+    const suggested = (id: string, round: number): LockedMarket => ({
+      ...market(id, "first_retirement", `gp-${round}`, round),
+      gp_status: "completed",
+      suggested_result: { driver_id: "id-a" },
+    });
+    const fake = memoryStore([suggested("m-1", 1), suggested("m-2", 2)], ["a"]);
+    const calls: number[] = [];
+    const summary = await runResultsSync({
+      seasonYear: 2025,
+      provider: scriptedProvider(() => CLASSIFIED, calls),
+      store: fake.store,
+    });
+    expect(calls).toEqual([]);
+    expect(fake.suggested.size).toBe(0);
+    expect(summary.pending).toBe(2);
+    // Nothing was learnt about these weekends: their status is untouched.
+    expect(fake.statuses.size).toBe(0);
+  });
+
+  it("fetches the newest round first", async () => {
+    const fake = memoryStore(
+      [market("m-20", "podium", "gp-20", 20), market("m-23", "podium", "gp-23", 23)],
+      ["a", "b", "c"],
+    );
+    const calls: number[] = [];
+    await runResultsSync({
+      seasonYear: 2025,
+      provider: scriptedProvider(() => CLASSIFIED, calls),
+      store: fake.store,
+    });
+    expect(calls).toEqual([23, 20]);
+    expect(fake.resolved.get("m-23")).toEqual({ p1: "id-a", p2: "id-b", p3: "id-c" });
+  });
+
+  it("stops asking the provider for the rest of the run after a 403", async () => {
+    const fake = memoryStore(
+      [
+        market("m-23", "podium", "gp-23", 23),
+        market("m-22", "podium", "gp-22", 22),
+        market("m-21", "podium", "gp-21", 21),
+        market("m-20", "podium", "gp-20", 20),
+      ],
+      ["a", "b", "c"],
+    );
+    const calls: number[] = [];
+    const summary = await runResultsSync({
+      seasonYear: 2025,
+      provider: scriptedProvider(
+        () => new Response("no", { status: 403, statusText: "Forbidden" }),
+        calls,
+      ),
+      store: fake.store,
+    });
+    expect(calls).toEqual([23]);
+    expect(summary.errors).toBe(1);
+    expect(summary.providerRefused).toBe(true);
+    expect(summary.grandsPrixChecked).toBe(1);
+    expect(fake.resolved.size).toBe(0);
+  });
+
+  it("keeps a completed weekend completed when its race fetch fails", async () => {
+    const fake = memoryStore(
+      [{ ...market("m-fl", "fastest_lap", "gp-9", 9), gp_status: "completed" }],
+      ["a"],
+    );
+    await runResultsSync({
+      seasonYear: 2025,
+      provider: scriptedProvider(() => new Response("down", { status: 503 }), []),
+      store: fake.store,
+    });
+    expect(fake.statuses.has("gp-9")).toBe(false);
+  });
+
+  it("never moves a completed weekend back to in progress", async () => {
+    const fake = memoryStore(
+      [{ ...market("m-sc", "safety_car", "gp-9", 9), gp_status: "completed" }],
+      ["a"],
+    );
+    await runResultsSync({
+      seasonYear: 2025,
+      provider: scriptedProvider(() => CLASSIFIED, []),
+      store: fake.store,
+    });
+    expect(fake.statuses.has("gp-9")).toBe(false);
+  });
+
+  it("leaves a scheduled weekend's status alone when its race fetch fails", async () => {
+    const fake = memoryStore([market("m-podium", "podium", "gp-5", 5)], ["a"]);
+    await runResultsSync({
+      seasonYear: 2025,
+      provider: scriptedProvider(() => new Response("down", { status: 503 }), []),
+      store: fake.store,
+    });
+    expect(fake.statuses.has("gp-5")).toBe(false);
   });
 });

@@ -1,15 +1,17 @@
 // Jolpica provider (Ergast-compatible JSON API). No credentials; the public
 // endpoint allows short bursts and 500 requests/hour, so requests are spaced
-// and a 429 is retried once after the Retry-After delay.
+// and a 429 is retried once after the Retry-After delay. A 403 is a refusal:
+// it throws ProviderRefusedError so the caller stops asking for the run.
 
 import { env } from "@/lib/env";
-import type {
-  RaceDataProvider,
-  RemoteClassification,
-  RemoteDriver,
-  RemoteGrandPrix,
-  RemoteQualifyingRow,
-  RemoteTeam,
+import {
+  ProviderRefusedError,
+  type RaceDataProvider,
+  type RemoteClassification,
+  type RemoteDriver,
+  type RemoteGrandPrix,
+  type RemoteQualifyingRow,
+  type RemoteTeam,
 } from "@/lib/race-sync/types";
 
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
@@ -21,6 +23,8 @@ export type JolpicaOptions = {
   minIntervalMs?: number;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
+  // Identifies this deployment to the provider. Defaults to the site URL.
+  userAgent?: string;
 };
 
 // --- Provider JSON (only the fields we read) --------------------------------
@@ -167,6 +171,10 @@ export function createJolpicaProvider(opts: JolpicaOptions = {}): RaceDataProvid
   const sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   const now = opts.now ?? (() => Date.now());
   let lastRequestAt = 0;
+  const headers = {
+    accept: "application/json",
+    "user-agent": opts.userAgent ?? `race-sync (+${env.siteUrl})`,
+  };
 
   async function get(path: string): Promise<Envelope> {
     const wait = lastRequestAt + minInterval - now();
@@ -174,12 +182,15 @@ export function createJolpicaProvider(opts: JolpicaOptions = {}): RaceDataProvid
     lastRequestAt = now();
 
     const url = `${baseUrl}/${path}`;
-    let resp = await fetchImpl(url, { cache: "no-store", headers: { accept: "application/json" } });
+    let resp = await fetchImpl(url, { cache: "no-store", headers });
     if (resp.status === 429) {
       const retryAfter = Number(resp.headers.get("retry-after") ?? "1");
       await sleep((Number.isFinite(retryAfter) ? retryAfter : 1) * 1000);
       lastRequestAt = now();
-      resp = await fetchImpl(url, { cache: "no-store", headers: { accept: "application/json" } });
+      resp = await fetchImpl(url, { cache: "no-store", headers });
+    }
+    if (resp.status === 403) {
+      throw new ProviderRefusedError(`jolpica ${path} failed: 403 ${resp.statusText}`, 403);
     }
     if (!resp.ok) {
       throw new Error(`jolpica ${path} failed: ${resp.status} ${resp.statusText}`);

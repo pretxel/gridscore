@@ -8,11 +8,12 @@
 
 import type { Json } from "@/lib/database.types";
 import type { LockedMarket, ResultsStore } from "@/lib/race-sync/store";
-import type {
-  RaceDataProvider,
-  RemoteClassification,
-  RemoteQualifyingRow,
-  ResultsSyncSummary,
+import {
+  ProviderRefusedError,
+  type RaceDataProvider,
+  type RemoteClassification,
+  type RemoteQualifyingRow,
+  type ResultsSyncSummary,
 } from "@/lib/race-sync/types";
 
 export type FirstRetirement =
@@ -115,22 +116,37 @@ export async function runResultsSync(opts: ResultsSyncOptions): Promise<ResultsS
   const driverId = (key: string | null): string | null =>
     key ? (driverIds.get(key) ?? null) : null;
 
-  for (const [gpId, gpMarkets] of byGp) {
+  // Newest round first: the weekend people are waiting on goes ahead of any
+  // backlog, in case the provider stops answering part-way through.
+  const ordered = [...byGp].sort(([, a], [, b]) => (b[0]?.round ?? 0) - (a[0]?.round ?? 0));
+
+  for (const [gpId, gpMarkets] of ordered) {
+    // A refusal (403) will not clear within this run: stop asking.
+    if (summary.providerRefused) break;
     summary.grandsPrixChecked++;
     const round = gpMarkets[0]?.round ?? 0;
+    const gpStatus = gpMarkets[0]?.gp_status;
     const cache: SessionCache = {};
+    const failed = new Set<keyof SessionCache>();
 
     const load = async <K extends keyof SessionCache>(
       key: K,
       fetcher: () => Promise<SessionCache[K]>,
     ): Promise<SessionCache[K]> => {
       if (!(key in cache)) {
+        if (summary.providerRefused) {
+          failed.add(key);
+          cache[key] = null;
+          return null;
+        }
         try {
           cache[key] = await fetcher();
           summary.fetched++;
         } catch (err) {
           summary.errors++;
+          if (err instanceof ProviderRefusedError) summary.providerRefused = true;
           console.error(`[sync-results] round ${round} ${key} fetch failed:`, err);
+          failed.add(key);
           cache[key] = null;
         }
       }
@@ -138,6 +154,12 @@ export async function runResultsSync(opts: ResultsSyncOptions): Promise<ResultsS
     };
 
     for (const m of gpMarkets) {
+      // Already suggested: the admin decides. Refetching the classification
+      // every run only spends the provider's rate limit.
+      if (m.type === "first_retirement" && m.suggested_result != null) {
+        summary.pending++;
+        continue;
+      }
       try {
         if (m.type === "pole") {
           const quali = await load("qualifying", () => provider.fetchQualifying(seasonYear, round));
@@ -204,10 +226,13 @@ export async function runResultsSync(opts: ResultsSyncOptions): Promise<ResultsS
       }
     }
 
-    // Race classified → the weekend is over; otherwise something is running.
+    // Race classified → the weekend is over. A failed fetch tells us nothing,
+    // and a finished weekend never goes back to running.
     try {
       if (cache.race) await store.setGrandPrixStatus(gpId, "completed");
-      else await store.setGrandPrixStatus(gpId, "in_progress");
+      else if (!failed.has("race") && gpStatus !== "completed") {
+        await store.setGrandPrixStatus(gpId, "in_progress");
+      }
     } catch (err) {
       summary.errors++;
       console.error(`[sync-results] status update failed for ${gpId}:`, err);

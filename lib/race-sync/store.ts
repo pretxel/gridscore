@@ -64,6 +64,7 @@ export type LockedMarket = {
   round: number;
   gp_status: GrandPrixStatus;
   has_sprint: boolean;
+  suggested_result: Json | null;
 };
 
 export interface ResultsStore {
@@ -173,7 +174,7 @@ export function createSupabaseResultsStore(admin: AdminClient): ResultsStore {
       const { data, error } = await admin
         .from("markets")
         .select(
-          "id, type, status, grand_prix_id, grands_prix!inner(round, status, has_sprint, season_id)",
+          "id, type, status, suggested_result, grand_prix_id, grands_prix!inner(round, status, has_sprint, season_id)",
         )
         .eq("status", "locked")
         .eq("grands_prix.season_id", seasonId);
@@ -186,6 +187,7 @@ export function createSupabaseResultsStore(admin: AdminClient): ResultsStore {
         round: m.grands_prix.round,
         gp_status: m.grands_prix.status as GrandPrixStatus,
         has_sprint: m.grands_prix.has_sprint,
+        suggested_result: m.suggested_result,
       }));
     },
 
